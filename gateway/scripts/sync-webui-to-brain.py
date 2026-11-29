@@ -206,6 +206,72 @@ def split_top_blocks(text: str) -> list[tuple[str | None, list[str]]]:
     return [b for b in blocks if b[1]]
 
 
+# ---- mcp_servers 段按子条目合并（2026-11-08）--------------------------------
+# 有些 MCP 子条目的 enabled 是「每侧各自决定」的（典型：idea —— 两侧同时连会让
+# IDEA 的 MCP Server 看到两个客户端会话）。这些子条目在同步时一律保留目标侧原样。
+MCP_SUBENTRY_KEEP_DST = frozenset({"idea"})
+
+
+def split_nested_blocks(lines: list[str], indent: int = 2) -> list[tuple[str | None, list[str]]]:
+    """把一段（含其顶层 key 行）按 indent 空格的子条目切开。
+
+    返回 [(subkey, lines)]；subkey=None 表示顶层 key 行及其后的非子条目行（注释等）。
+    """
+    pad = " " * indent
+    sub_re = re.compile(r"^" + pad + r"([A-Za-z0-9_.\-]+):")
+    blocks: list[tuple[str | None, list[str]]] = []
+    cur_key: str | None = None
+    cur: list[str] = []
+    for line in lines:
+        m = sub_re.match(line)
+        if m:
+            if cur:
+                blocks.append((cur_key, cur))
+            cur_key, cur = m.group(1), [line]
+        elif line.startswith(pad):
+            cur.append(line)
+        else:
+            # 回到顶层（理论上不会出现在段内），收尾
+            cur.append(line)
+    if cur:
+        blocks.append((cur_key, cur))
+    return blocks
+
+
+def merge_mcp_servers(dst_lines: list[str], src_lines: list[str]) -> tuple[list[str], list[str]]:
+    """按子条目合并 mcp_servers：KEEP_DST 内保留目标，其余取源。"""
+    dst_blocks = split_nested_blocks(dst_lines)
+    src_map = {k: v for k, v in split_nested_blocks(src_lines) if k}
+    applied: list[str] = []
+    out: list[str] = []
+    seen: set[str] = set()
+
+    for key, lines in dst_blocks:
+        if key is None:
+            out.extend(lines)
+            continue
+        seen.add(key)
+        if key in MCP_SUBENTRY_KEEP_DST:
+            out.extend(lines)                      # 保留脑侧
+            if key in src_map and "".join(src_map[key]) != "".join(lines):
+                applied.append(f"mcp_servers.{key}（保留脑侧，未随源覆盖）")
+        elif key in src_map:
+            if "".join(lines) != "".join(src_map[key]):
+                applied.append(f"mcp_servers.{key}")
+                out.extend(src_map[key])
+            else:
+                out.extend(lines)
+        else:
+            out.extend(lines)
+
+    # 源有、目标没有的子条目：补齐（KEEP_DST 的也一样补，但用源的初始内容）
+    for key, lines in src_map.items():
+        if key not in seen:
+            applied.append(f"mcp_servers.{key} (新增)")
+            out.extend(lines)
+    return out, applied
+
+
 def merge_config(src_text: str, dst_text: str) -> tuple[str, list[str]]:
     """只把白名单顶层段从源搬到目标；其余段（含注释）原样保留目标内容。"""
     src_blocks = {k: lines for k, lines in split_top_blocks(src_text) if k}
@@ -214,7 +280,12 @@ def merge_config(src_text: str, dst_text: str) -> tuple[str, list[str]]:
     out: list[str] = []
     for key, lines in dst_blocks:
         if key and key in CONFIG_SYNC_KEYS and key in src_blocks:
-            if "".join(lines) != "".join(src_blocks[key]):
+            if key == "mcp_servers":
+                merged, sub_applied = merge_mcp_servers(lines, src_blocks[key])
+                if sub_applied:
+                    applied.extend(sub_applied)
+                out.extend(merged)
+            elif "".join(lines) != "".join(src_blocks[key]):
                 applied.append(key)
                 out.extend(src_blocks[key])
             else:

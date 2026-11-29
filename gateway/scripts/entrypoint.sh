@@ -23,6 +23,13 @@ if [ "$(id -u)" = "0" ]; then
         chmod -R 775 /home/agent 2>/dev/null || true
         chmod -R 775 /home/agent/.hermes 2>/dev/null || true
         
+        # 2026-11-28 修：把 .hermes 顶层收紧回 755。
+        # 上面 `chmod -R 775 /home/agent/.hermes` 会把顶层也设成 group-writable，
+        # _private_node() 的 home_mode_unsafe 校验要求 group/other 不可写，
+        # 775 → unsafe_control_path → gateway bootstrap 的 control listener unavailable。
+        # 子项仍保持 775 供 agent 读写，只收紧顶层目录本身（不带 -R）。
+        chmod 755 /home/agent/.hermes 2>/dev/null || true
+
         # 日志和会话目录需要写权限
         find /home/agent -type d \( -name "logs" -o -name "sessions" \) -exec chmod 775 {} \; 2>/dev/null || true
         find /home/agent -path "*/.hermes/logs" -type d -exec chmod 775 {} \; 2>/dev/null || true
@@ -30,6 +37,13 @@ if [ "$(id -u)" = "0" ]; then
         # 清理锁文件
         find /home/agent -name "*.lock" -type f -delete 2>/dev/null || true
         find /home/agent -name "*.db-wal" -type f -delete 2>/dev/null || true
+
+        # 2026-11-28 修：清理 stale gateway control socket。
+        # 上次实例非正常退出会留下 gateway.sock，新实例 bootstrap 连死 socket →
+        # "control listener unavailable"。仅在没有活 gateway 时删，避免误删活连接。
+        if ! pgrep -f 'hermes gateway run' >/dev/null 2>&1; then
+            find /home/agent/.hermes -maxdepth 2 -type s -name '*.sock' -delete 2>/dev/null || true
+        fi
         
         # SSH 密钥特殊权限
         if [ -f /home/agent/.ssh/id_rsa_hermes ]; then
@@ -170,19 +184,43 @@ else
     echo "ℹ coding-agents bootstrap 未安装（跳过引导）"
 fi
 echo "=== Starting Hermes gateway (uid=$(id -u)) ==="
+# ── Studio 任务卡三件套提升为 core tools（2026-11-01 补）─────────────────
+# 背景：tools/tool_search.py 把 MCP 工具默认归入 deferred 目录（只能经 tool_call 桥调用），
+#   而 ekko_studio_{update_plan,list_session_tasks,update_session_tasks} 每轮都要用。
+# 做法：幂等补丁把它们写进 /opt/hermes/toolsets.py 的 _HERMES_CORE_TOOLS。
+# 位置：/opt/hermes 属镜像层 —— 容器**重建**即丢（实测 11-01 重建后补丁消失），
+#   故放在 entrypoint 每次启动重打；补丁脚本本身在持久卷 /opt/data。
+# 必须早于 gateway 启动（toolsets 在进程启动时导入）。失败不阻断启动。
+if [ -f /opt/data/scripts/apply-studio-core-tools.py ]; then
+    /opt/hermes/.venv/bin/python3 /opt/data/scripts/apply-studio-core-tools.py 2>&1         | sed "s/^/[studio-core] /" || echo "⚠ studio-core-tools 补丁失败（不阻断启动）"
+fi
+# ── Studio MCP 401 提示补强（2026-11-01 补）────────────────────────────
+# 背景：/opt/ekko/bin/ekko-studio-mcp.mjs 的 authHint() 只说 "token was not accepted"，
+#   而真因多是 profiles/<p>/.model-run-token 这份 1 小时 JWT 过期（只有 Studio run 启动时才重写，
+#   纯 CLI 轮次永不刷新）→ 报错把人往配置上带偏。补丁让 401 直接给出 exp/剩余时长与修复动作。
+# 位置：/opt/ekko 属镜像层，重建即丢 → 与 studio-core-tools 一样在此重打；脚本在持久卷 /opt/data。
+if [ -f /opt/data/scripts/apply-studio-mcp-authhint.py ]; then
+    python3 /opt/data/scripts/apply-studio-mcp-authhint.py 2>&1         | sed "s/^/[studio-authhint] /" || echo "⚠ studio-authhint 补丁失败（不阻断启动）"
+fi
 # ── 上游 config 迁移器（2026-09-26 补）────────────────────────────────
 # 上游 docker/stage2-hook.sh 会在每次 boot 执行 docker_config_migrate.py：
 #   config 键名/结构迁移 + 自动备份到 backups/config/（幂等、可 HERMES_SKIP_CONFIG_MIGRATION 关闭）。
 # 本栈用自研 entrypoint（无 s6 stage2）→ 这里补上，否则上游改 config 结构时我们的配置会静默不生效。
-# 以 uid 10000(hermes) 运行，保证生成物属主与 config.yaml 一致；失败不阻断启动。
+# 2026-11-10 修（连续失败根因）：原以 uid 10000 运行会必然失败
+#   Permission denied: '/home/agent/.hermes/.config_xxxx.tmp'
+#   —— 写配置时 mkstemp_beside 把临时文件建在 config.yaml 同目录，而该目录
+#   必须属 root（见上方 chown 0:0 注释：gateway 以 root 运行，_private_node 要求
+#   home 目录属主 == gateway uid，否则 `hermes -z` 报 unsafe_control_path）。
+#   两个要求直接冲突 ⇒ 迁移永远做不到，config 版本卡在旧值（实测 52→53 连败）。
+# 现改以 root 运行（该目录本就 root 可写），跑完把 config.yaml/.env 属主归一为
+#   hermes(10000) —— 与服务侧读写口径一致；目录本身保持 root:root 775 不动。
+#   注：组写位不放宽（home_mode_unsafe 会误判），也不动 o+w。
 if [ -f /opt/hermes/scripts/docker_config_migrate.py ] && [ -z "${HERMES_SKIP_CONFIG_MIGRATION:-}" ]; then
     echo "=== config migration (docker_config_migrate.py) ==="
-    MIGRATE_CMD="/opt/hermes/.venv/bin/python3 /opt/hermes/scripts/docker_config_migrate.py"
-    if command -v setpriv >/dev/null 2>&1; then
-        setpriv --reuid=10000 --regid=10000 --clear-groups $MIGRATE_CMD 2>&1 | sed 's/^/[config-migrate] /'
-    else
-        $MIGRATE_CMD 2>&1 | sed 's/^/[config-migrate] /'
-    fi
+    /opt/hermes/.venv/bin/python3 /opt/hermes/scripts/docker_config_migrate.py 2>&1 | sed 's/^/[config-migrate] /'
+    for _f in /home/agent/.hermes/config.yaml /home/agent/.hermes/.env; do
+        [ -f "$_f" ] && chown 10000:10000 "$_f" 2>/dev/null || true
+    done
     echo "[config-migrate] done（失败不阻断；配置有 10 分钟快照可回滚）"
 fi
 
@@ -194,6 +232,31 @@ if [ -x /opt/data/scripts/ofm-supervise.sh ]; then
     /opt/data/scripts/ofm-supervise.sh || echo "⚠ ofm-supervise 启动失败（不阻断启动）"
 else
     echo "ℹ ofm-supervise 未安装（跳过）"
+fi
+
+# —— OpenCode（2026-11-08 改为纯 CLI 形态，对齐 openclaude / reasonix）——
+# 二进制由 hermes-base 9.6 节提供（/usr/local/bin/opencode 是 XDG 重定向包装脚本），
+# 配置在持久卷 /opt/data/opencode/config/opencode/opencode.jsonc。
+#
+# 不再常驻 `opencode serve`：openclaude 与 reasonix 都是「用则起、用完退」的纯 CLI，
+# opencode 按同一口径使用 —— `oc "<task>"`（opencode-run.sh）已带 --standalone，
+# 自带临时 server，无需后台进程。常驻 serve 只会在 `ps` 里多两个 daemon
+# （`serve --port 4096` 与 CLI 按需拉起的 `serve --service`），并让 IDEA 侧看到重复入口。
+#
+# 需要恢复常驻服务时：/opt/data/scripts/opencode-serve.sh start
+if [ -x /opt/data/scripts/opencode-serve.sh ]; then
+    /opt/data/scripts/opencode-serve.sh stop >/dev/null 2>&1 || true   # 清掉历史遗留实例
+fi
+
+# 同步 opencode 配置里的 provider 密钥（配置里是 {env:VAR} 引用，不落盘）
+if [ -f /opt/data/scripts/opencode-sync-keys.py ]; then
+    /opt/hermes/.venv/bin/python3 /opt/data/scripts/opencode-sync-keys.py 2>&1 | sed "s/^/[opencode-keys] /" || echo "⚠ opencode 密钥同步失败（不阻断启动）"
+else
+    echo "ℹ opencode-sync-keys 未安装（跳过）"
+fi
+# 创建 oc 封装软链（/usr/local/bin 属镜像层，容器重建会丢）
+if [ -x /opt/data/scripts/opencode-run.sh ] && [ ! -e /usr/local/bin/oc ]; then
+    ln -s /opt/data/scripts/opencode-run.sh /usr/local/bin/oc && echo "[opencode] 已建 oc 封装软链"
 fi
 
 exec /opt/hermes/.venv/bin/hermes gateway run
