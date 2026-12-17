@@ -29,7 +29,7 @@ cd "$(dirname "$0")"
 #
 # 已知：v1.0.0 tag（commit 2e0157dd）比 2026-12-09 当天 :main 的最新提交（0d0c3c7a）落后约 113 个提交，
 #   其中含 Slack token 泄漏等安全修复。钉 tag 会有这些回退；如需跟上，改这一行为 :main 或新 digest。
-UPSTREAM=${UPSTREAM:-nousresearch/hermes-agent:v1.0.3}
+UPSTREAM=${UPSTREAM:-nousresearch/hermes-agent:v1.0.4}
 UPSTREAM_LATEST=${UPSTREAM_DESKTOP:-nousresearch/hermes-agent:latest}
 UPSTREAM_STABLE=${UPSTREAM_DESKTOP:-nousresearch/hermes-agent:stable}
 UPSTREAM_MAIN=${UPSTREAM_DESKTOP:-nousresearch/hermes-agent:main}
@@ -38,7 +38,7 @@ TAG_BASE=${TAG_BASE:-hermes-base:main}
 TAG_BASE_DESKTOP=${TAG_BASE_DESKTOP:-hermes-base:main-desktop}
 TAG_HERMES=${TAG_HERMES:-hermes-agent:main}
 TAG_HERMES_DESKTOP=${TAG_HERMES_DESKTOP:-hermes-agent:main-desktop}
-TAG_WEBUI=${WEBUI_IMAGE:-hermes-web-ui:0.8.43}
+TAG_WEBUI=${WEBUI_IMAGE:-hermes-web-ui:0.8.46}
 TARGET=${1:-all}
 
 build_base() {
