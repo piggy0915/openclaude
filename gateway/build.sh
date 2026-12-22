@@ -38,7 +38,7 @@ TAG_BASE=${TAG_BASE:-hermes-base:main}
 TAG_BASE_DESKTOP=${TAG_BASE_DESKTOP:-hermes-base:main-desktop}
 TAG_HERMES=${TAG_HERMES:-hermes-agent:main}
 TAG_HERMES_DESKTOP=${TAG_HERMES_DESKTOP:-hermes-agent:main-desktop}
-TAG_WEBUI=${WEBUI_IMAGE:-hermes-web-ui:0.8.47}
+TAG_WEBUI=${WEBUI_IMAGE:-hermes-web-ui:0.8.48}
 TARGET=${1:-all}
 
 # 构建文件完整性守卫（2026-12-21）：Dockerfile.base 曾被写坏成 16KB 残档两次 →
