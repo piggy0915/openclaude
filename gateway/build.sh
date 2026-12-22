@@ -41,6 +41,13 @@ TAG_HERMES_DESKTOP=${TAG_HERMES_DESKTOP:-hermes-agent:main-desktop}
 TAG_WEBUI=${WEBUI_IMAGE:-hermes-web-ui:0.8.47}
 TARGET=${1:-all}
 
+# 构建文件完整性守卫（2026-12-21）：Dockerfile.base 曾被写坏成 16KB 残档两次 →
+# 构建前强制体检；fail 时直接中止，别把缺组件的基座打进镜像。
+bash scripts/check-dockerfile-intact.sh || {
+  echo "构建已中止：Dockerfile.base 体检未通过（见上方 fail），先修复再 build。"
+  exit 1
+}
+
 build_base() {
   echo "==> [1/4] 公共基座(slim)     $TAG_BASE            ← $UPSTREAM"
   docker build -f Dockerfile.base --build-arg BASE_IMAGE="$UPSTREAM" -t "$TAG_BASE" .

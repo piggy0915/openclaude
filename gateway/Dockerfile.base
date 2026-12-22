@@ -20,8 +20,16 @@
 ARG BASE_IMAGE=nousresearch/hermes-agent:main
 FROM ${BASE_IMAGE}
 
-ARG NODE_VERSION=24.22.1
-ARG PLAYWRIGHT_VERSION=1.64.1
+# ↓ 版本唯一来源：以下 ARG 一律被后文 RUN 引用（禁止在 RUN 里再硬编码版本号）。
+ARG NODE_VERSION=24.23.0
+ARG PLAYWRIGHT_VERSION=1.66.1
+ARG CODEGRAPH_VERSION=1.6.7
+ARG OPENCODE_VERSION=2.6.6
+ARG DEV_BROWSER_VERSION=1.0.0
+ARG OCR_VERSION=1.14.16
+ARG BUN_VERSION=1.5.0
+ARG SERENA_VERSION=2.1.0
+ARG LOOPX_VERSION=2.4.3
 ARG PIP_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple
 ARG PIP_EXTRA_INDEX=https://pypi.org/simple
 ARG NPM_REGISTRY=https://registry.npmmirror.com
@@ -212,6 +220,8 @@ RUN UV_BIN="$(ls -1 /opt/hermes/tools/uv-*/uv 2>/dev/null | head -1)"; \
 RUN uv pip install --python /opt/hermes/.venv/bin/python3 \
         --index-url ${PIP_INDEX} \
         --extra-index-url ${PIP_EXTRA_INDEX} \
+        --index-strategy unsafe-best-match \
+        --exclude-newer-package playwright=2026-12-19T00:00:00Z \
         -e /opt/hermes \
         'pillow==13.0.0' \
         'qdrant-client>=1.19.0' \
@@ -314,7 +324,7 @@ RUN export PATH="/usr/local/bin:$PATH" && \
 #   （@colbymchenry/codegraph@1.4.1）或给构建挂代理——两条路都只改这一行。
 # ============================================
 RUN export PATH="/usr/local/bin:$PATH" && \
-    npm install -g @colbymchenry/codegraph --registry=https://registry.npmjs.org && \
+    npm install -g @colbymchenry/codegraph@${CODEGRAPH_VERSION} --registry=https://registry.npmjs.org && \
     ln -sf "$(npm root -g)/@colbymchenry/codegraph/npm-shim.js" /usr/local/bin/codegraph && \
     CODEGRAPH_NO_DOWNLOAD=1 CODEGRAPH_INSTALL_DIR=/tmp/codegraph-verify codegraph --version && \
     rm -rf /tmp/codegraph-verify
@@ -337,8 +347,9 @@ ENV REASONIX_HOME=/opt/data/reasonix
 # 2026-09-30 对齐：镜像钉版跟随 npm latest（= webui 侧 coding-agent 卷内副本实际版本），
 # 并用 compose 的 OCR_NO_UPDATE=1 阻止 ocr 每 18 分钟自更新造成漂移。
 RUN export PATH="/usr/local/bin:$PATH" && \
-    npm install -g @alibaba-group/open-code-review@1.12.11 \
-        --registry=https://registry.npmjs.org && \
+    npm install -g @alibaba-group/open-code-review@${OCR_VERSION} \
+        --registry=https://registry.npmjs.org \
+        --allow-scripts=@alibaba-group/open-code-review && \
     ocr --version && \
     npm cache clean --force
 
@@ -371,7 +382,7 @@ RUN chmod +x /opt/hermes/coding-agents/bootstrap.sh /opt/hermes/coding-agents/ru
 # ============================================
 RUN /opt/hermes/.venv/bin/pip install --no-cache-dir \
         --index-url ${PIP_EXTRA_INDEX} \
-        'loopx==1.1.0' && \
+        "loopx==${LOOPX_VERSION}" && \
     ln -sf /opt/hermes/.venv/bin/loopx /usr/local/bin/loopx && \
     loopx --version && \
     command -v loopx
@@ -413,75 +424,72 @@ RUN CHROMIUM_REV=$(/opt/hermes/.venv/bin/python3 -c "import json,glob;print(next
 # ------------------------------------------------------------
 # 背景（用户实测反馈）：原先它只装在共享卷（/opt/data/npm-global），而 $HOME/.dev-browser（25MB）
 #   与它自带的 chromium-1208（~110MB）都落在**容器层** → 每次 recreate 都要重装 + 重下 110MB。
+# 1.0.0 包结构变化（2026-12-21 升级；与 0.2.9 完全不同）：
+#   - 包 = JS shim(bin/dev-browser.cjs) + 原生单二进制(bin/dev-browser-bin，96MB，来自 GitHub Releases)
+#   - postinstall 改为 scripts/postinstall.cjs（不再是 .js；且**无论二进制是否已就位都会重下一遍** → 本层不跑它）
+#   - 运行时状态目录 ~/.dev-browser/v1/{config.json,browsers,pages,tmp,...}；daemon 首次调用自动拉起
+#   - Chrome 查找顺序 DEV_BROWSER_CHROME > config.json 的 chrome > ~/.dev-browser/v1/chrome（来自 `dev-browser install`）
 # 做法：
-#   ① 包钉 0.2.9 装进镜像（官方源；该包纯 JS，无 per-platform 陷阱）
-#   ② 用 DEV_BROWSER_CHROME 指镜像内 Chromium：决定**运行时**用哪个 Chrome（本栈与 CDP Chrome 统一到 chromium-1234）。
-#      注意（实测）：`install` **仍会**拉它自带 playwright 的 chromium-1208（~110MB）——DEV_BROWSER_CHROME 拦不住它。
-#      这正是要固化进镜像的原因：**只在构建期付一次**，之后每次 recreate 都不再重装/重下。
-#   ③ 复制一份到 /home/agent/.dev-browser：webui 容器 HOME=/home/agent，否则那边仍会自装
-#   ④ 清掉 daemon.pid / daemon.sock / daemon-spawn.lock：运行时残留不该进镜像
+#   ① npm 装包（--ignore-scripts，跳过在线下载）
+#   ② 二进制优先从构建上下文 vendor/dev-browser/ 预取（96MB，sha256 钉死；容器内直连 GitHub 不通、
+#      gh-proxy ~40-300KB/s 太慢 → 宿主预下放进上下文，缺文件时才走 curl 三级回退）
+#   ③ 写 config.json（chrome 指向镜像内 chromium）：两容器 HOME 各一份（hermes=/root、webui=/home/agent）
+#      → 不再跑 `dev-browser install`，省掉一整套 Chrome for Testing 下载
+#   ④ 1.0.0 已实测遵守 DEV_BROWSER_CHROME 与 config.chrome（0.2.9 不遵守，才要留两套 chromium）
 # ============================================
-# 2026-10-30 修（构建 28/46 偶发超时）：包的 scripts/postinstall.js 从 GitHub Releases
-#   硬编码直链下原生二进制，30s 单次超时、无重试（源码 req.setTimeout(30_000)），本机到
-#   github.com 直链时通时断 → 「Request timed out after 30s」偶发炸整层。不改包源码的修法：
-#   ① --ignore-scripts 跳过 postinstall 在线下载（playwright/quickjs-emscripten 均无
-#      postinstall，实测无副作用；npm bin 软链不受 --ignore-scripts 影响）；
-#   ② curl 三级回退链预取二进制：ghfast.top → gh-proxy.com → GitHub 直链，每级 --retry 3；
-#      产物 sha256 钉死（直链/ghfast/现役镜像内三源实测同一文件），防截断与镜像站漂移；
-#   ③ 手动补跑一次 postinstall —— 二进制已就位时直接短路（只修 bin 软链，零联网）。
-#   升级 dev-browser 版本时三处同步改：@版本、URL 里的 v0.2.9、DB_SHA256。
-RUN npm install -g dev-browser@0.2.9 --ignore-scripts --registry=https://registry.npmjs.org && \
+# 历史（0.2.9 时代）：postinstall.js 从 GitHub 直链下二进制、30s 超时无重试，
+#   构建偶发炸层 → 当时用 --ignore-scripts + curl 三级回退 + 手动补跑 postinstall。
+#   1.0.0（2026-12-21）下已改为：二进制从构建上下文 vendor/ 预取 + 手写 config.json；
+#   postinstall.cjs 不再调用（它无论文件是否就位都会重下一遍，且无超时重试）。
+#   升级 dev-browser 版本时改三处：顶部 ARG DEV_BROWSER_VERSION、本节 DB_SHA256、以及
+#   构建上下文里的 vendor/dev-browser/dev-browser-linux-x64（新版本二进制；哈希变了 sha256sum -c 会硬失败）。
+COPY vendor/dev-browser/ /tmp/dev-browser-vendor/
+RUN npm install -g "dev-browser@${DEV_BROWSER_VERSION}" --ignore-scripts --registry=https://registry.npmjs.org && \
     DB_PKG="$(npm root -g)/dev-browser" && \
-    DB_BIN="$DB_PKG/bin/dev-browser-linux-x64" && \
-    DB_SHA256=179ee6eb6d27245285fddbac063c24723482314d16b3fb0741dfaf0e63e8c0f6 && \
+    DB_BIN="$DB_PKG/bin/dev-browser-bin" && \
+    DB_SHA256=564b0c85eb653d8a04fc3c2dabe1f3bbfb56c976843c5cd14102855e4ef4381f && \
     mkdir -p "$DB_PKG/bin" && \
-    ( curl -fL --retry 3 --retry-delay 2 --connect-timeout 10 --max-time 120 -o "$DB_BIN" \
-        "https://ghfast.top/https://github.com/SawyerHood/dev-browser/releases/download/v0.2.9/dev-browser-linux-x64" || \
-      curl -fL --retry 3 --retry-delay 2 --connect-timeout 10 --max-time 120 -o "$DB_BIN" \
-        "https://gh-proxy.com/https://github.com/SawyerHood/dev-browser/releases/download/v0.2.9/dev-browser-linux-x64" || \
-      curl -fL --retry 3 --retry-delay 2 --connect-timeout 10 --max-time 120 -o "$DB_BIN" \
-        "https://github.com/SawyerHood/dev-browser/releases/download/v0.2.9/dev-browser-linux-x64" ) && \
+    ( [ -s /tmp/dev-browser-vendor/dev-browser-linux-x64 ] && \
+        cp /tmp/dev-browser-vendor/dev-browser-linux-x64 "$DB_BIN" || \
+      ( curl -fL --retry 3 --retry-delay 2 --connect-timeout 10 --max-time 900 -o "$DB_BIN" \
+          "https://ghfast.top/https://github.com/SawyerHood/dev-browser/releases/download/v${DEV_BROWSER_VERSION}/dev-browser-linux-x64" || \
+        curl -fL --retry 3 --retry-delay 2 --connect-timeout 10 --max-time 900 -o "$DB_BIN" \
+          "https://gh-proxy.com/https://github.com/SawyerHood/dev-browser/releases/download/v${DEV_BROWSER_VERSION}/dev-browser-linux-x64" || \
+        curl -fL --retry 3 --retry-delay 2 --connect-timeout 10 --max-time 900 -o "$DB_BIN" \
+          "https://github.com/SawyerHood/dev-browser/releases/download/v${DEV_BROWSER_VERSION}/dev-browser-linux-x64" ) ) && \
     echo "$DB_SHA256  $DB_BIN" | sha256sum -c - && \
     chmod 755 "$DB_BIN" && \
-    node "$DB_PKG/scripts/postinstall.js" && \
-    DEV_BROWSER_CHROME="$(ls -d /opt/hermes/.playwright/chromium-*/chrome-linux64/chrome | sort -V | tail -1)" && \
-    echo "dev-browser 使用 Chromium: $DEV_BROWSER_CHROME" && \
-    DEV_BROWSER_CHROME="$DEV_BROWSER_CHROME" dev-browser install && \
-    test -s /root/.dev-browser/daemon.mjs && \
-    rm -f /root/.dev-browser/daemon.pid /root/.dev-browser/daemon.sock /root/.dev-browser/daemon-spawn.lock && \
-    mkdir -p /home/agent && cp -a /root/.dev-browser /home/agent/.dev-browser && \
+    dev-browser --version && \
+    DB_CHROME="$(ls -d /opt/hermes/.playwright/chromium-*/chrome-linux64/chrome | sort -V | tail -1)" && \
+    echo "dev-browser 使用 Chromium: $DB_CHROME" && \
+    for h in /root /home/agent; do \
+        mkdir -p "$h/.dev-browser/v1"; \
+        printf '{"chrome":"%s"}\n' "$DB_CHROME" > "$h/.dev-browser/v1/config.json"; \
+    done && \
     (chown -R 10000:10000 /home/agent/.dev-browser 2>/dev/null || true) && \
-    ls -d /root/.dev-browser /home/agent/.dev-browser && \
-    du -sh /root/.dev-browser
+    rm -rf /tmp/dev-browser-vendor && \
+    cat /root/.dev-browser/v1/config.json && cat /home/agent/.dev-browser/v1/config.json && \
+    dev-browser --version
 
 # ============================================
 # 6.3) 再清一次冗余 Chromium revision（必须在 6.2 之后）
 # ------------------------------------------------------------
-# 为什么需要这一层（实测 2026-11-01）：
-#   6.1 的清理在 6.2 之前执行，而 6.2 的 `dev-browser install` 会用它**自带**的
-#   playwright-core 再下一套 chromium-1208（DEV_BROWSER_CHROME 拦不住，见 6.2 注释）。
-#   → 6.1 清完又被装回来，最终镜像里同时躺着两套：
-#       chromium-1208            364M
-#       chromium_headless_shell-1208  254M   小计 618M（注释里写的 ~110M 是低估）
-#   故在最后再按 browsers.json 期望 revision 清一次；只保留 6) 装的那一套。
-#   ⚠ 实测更正（2026-11-01 01:40）：dev-browser **不能**只留一套。它 daemon.mjs 里的
-#   `DEV_BROWSER_CHROME` 根本不生效（全文件 grep 无该变量引用），走的是它自带
-#   playwright-core 的默认 revision（当前 1208 / Chrome 145），删掉就报
-#     launchPersistentContext: Executable doesn't exist at .../chromium-1208/...
-#   → 故本层改为**白名单**：venv 的 revision + dev-browser 的 revision 两套都留，
-#     只清「第三套以后」的累积垃圾。两套共存约 1.3GB，这是 dev-browser 的固有代价。
+# 历史（0.2.9 时代）：dev-browser 自带 playwright-core，会下载第二套 chromium（1208），
+#   且它的 daemon 不认 DEV_BROWSER_CHROME → 必须留两套 revision（共 ~1.3GB）。
+# 1.0.0（2026-12-21 升级）：不再自带 playwright-core，daemon 走 config.json 的 chrome
+#   （6.2 已写），所以镜像里只需 6) 的 venv revision 一套。
+#   本层保留「白名单」写法但只认 venv revision，清掉任何残留/第三套。
 # ============================================
 RUN PY_REV=$(/opt/hermes/.venv/bin/python3 -c "import json,glob;print(next(b['revision'] for p in glob.glob('/opt/hermes/.venv/**/playwright/driver/package/browsers.json',recursive=True) for b in json.load(open(p))['browsers'] if b['name']=='chromium'))") && \
-    DB_JSON=$(ls -1 /usr/local/lib/node_modules/dev-browser/node_modules/playwright-core/browsers.json /usr/local/lib/node_modules/dev-browser/node_modules/playwright/node_modules/playwright-core/browsers.json 2>/dev/null | head -1) && \
-    DB_REV=$(python3 -c "import json,sys;print(next(b['revision'] for b in json.load(open('$DB_JSON'))['browsers'] if b['name']=='chromium'))") && \
-    echo "keep revisions: venv=$PY_REV  dev-browser=$DB_REV" && \
+    echo "keep revision: venv=$PY_REV (dev-browser 1.0.0 不再自带 chromium)" && \
     for d in /opt/hermes/.playwright/chromium-* /opt/hermes/.playwright/chromium_headless_shell-*; do \
         [ -d "$d" ] || continue; \
-        case "$d" in *-"$PY_REV"|*-"$DB_REV") echo "keep   $d" ;; *) echo "remove stale $d"; rm -rf "$d" ;; esac; \
+        case "$d" in *-"$PY_REV") echo "keep   $d" ;; *) echo "remove stale $d"; rm -rf "$d" ;; esac; \
     done && \
     du -sh /opt/hermes/.playwright && \
     test -x "/opt/hermes/.playwright/chromium-$PY_REV/chrome-linux64/chrome" && \
-    test -x "/opt/hermes/.playwright/chromium-$DB_REV/chrome-linux64/chrome"
+    grep -q "$PY_REV" /root/.dev-browser/v1/config.json && \
+    grep -q "$PY_REV" /home/agent/.dev-browser/v1/config.json
 
 # ============================================
 # 7) Ekko Studio MCP（自包含单文件，两容器共用；不再依赖宿主 /app）
@@ -515,7 +523,7 @@ RUN cd /opt/agentchat && \
 
 # 8.2 Serena
 RUN python3 -m venv /opt/serena-venv && \
-    /opt/serena-venv/bin/pip install -i ${PIP_INDEX} 'serena-agent==1.6.1' && \
+    /opt/serena-venv/bin/pip install -i ${PIP_INDEX} "serena-agent==${SERENA_VERSION}" && \
     HOME=/home/agent /opt/serena-venv/bin/serena init
 
 # 8.3 book-to-skill（未上 PyPI，源码安装）
@@ -577,7 +585,7 @@ RUN /opt/hermes/.venv/bin/python3 -c \
 #     解包用 python3.zipfile，避免为 unzip 改第 2 节 apt 层而打穿缓存。
 #   体积：单二进制 ~103MB。
 # ============================================
-ARG BUN_VERSION=1.4.4
+# 版本号由顶部 ARG 单一提供（此处不再重复声明）
 RUN ARCH=$(dpkg --print-architecture) \
     && case "$ARCH" in amd64) BUN_ARCH=x64;; arm64) BUN_ARCH=aarch64;; *) BUN_ARCH=$ARCH;; esac \
     && mkdir -p /opt/bun/bin \
@@ -603,7 +611,7 @@ RUN ARCH=$(dpkg --print-architecture) \
 # 配置/会话在持久卷 /opt/data/opencode（compose 的 opt_data_volume），
 #   不写进镜像（否则被卷遮蔽）；密钥走 {env:VAR} 引用，不落盘。
 # ============================================
-ARG OPENCODE_VERSION=2.2.5
+# 版本号由顶部 ARG 单一提供（此处不再重复声明）
 RUN export PATH="/usr/local/bin:$PATH" && \
     npm install -g "@opencode/cli-linux-x64@${OPENCODE_VERSION}" --registry=${NPM_REGISTRY} && \
     test -x /usr/local/lib/node_modules/@opencode/cli-linux-x64/bin/opencode && \
@@ -639,3 +647,5 @@ RUN mkdir -p /home/agent/.local/bin && \
     printf 'export PYTHONPATH="/opt/hermes${PYTHONPATH:+:${PYTHONPATH}}"\n' >> /home/agent/.bashrc
 
 ENV PATH=/opt/hermes/.venv/bin:/home/agent/.local/bin:/opt/bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/data/npm-global/bin
+
+# END-OF-DOCKERFILE —— 本行必须是文件最后一行；不是则说明文件又被截断了
