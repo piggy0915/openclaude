@@ -183,6 +183,42 @@ if [ -x "$CA_BS" ]; then
 else
     echo "ℹ coding-agents bootstrap 未安装（跳过引导）"
 fi
+
+# ── 依赖环境刷新（2026-12-24 补；2026-12-24 20:xx 修）──────────────────────
+# 上游 docker/stage2-hook.sh 在每次 boot 调 pm.recovery.refresh_dependencies；本栈用自研
+# entrypoint（无 s6 stage2）→ 这里补。
+# ⚠ 不要直接调 refresh_dependencies：它把「镜像 shipped 的 extras」全集并入 recorded，
+#   而镜像 shipped 含 neutts（py<3.14 专属）→ 在 py3.14 上被 _feature_policy 硬拒
+#   （extras ['neutts'] are not supported by this Python/platform），并把 facts 写成
+#   stamp=stale / environment=None → 全栈退回镜像 venv + 每次 CLI 打 out-of-sync 告警
+#   （2026-12-24 20:11 boot 实测踩中）。
+# 正确做法：先问 venv_is_current()；只有真的不 current（镜像 uv.lock 真的变了）才走
+#   pm sync（explicit，extras=None → 沿用 recorded 子集，不做 shipped 并集/平台校验）。
+if [ -z "${HERMES_SKIP_DEP_REFRESH:-}" ] && [ -f /opt/hermes/pm/install.py ]; then
+    echo "=== dependency refresh (conditional) ==="
+    /opt/hermes/.venv/bin/python3 - <<'PY' 2>&1 | sed 's/^/[dep-refresh] /' || echo "⚠ dep-refresh 失败（不阻断启动）"
+from pathlib import Path
+import pm
+from pm.environments import selected_venv, install_state_dir
+from pm.paths import repo_root
+from hermes_cli.runtime_state import collect_generations
+root = repo_root()
+try:
+    cur = pm.venv_is_current()
+except Exception as exc:
+    print("venv_is_current raised:", exc); cur = False
+print("venv current:", cur)
+if not cur:
+    pm.sync_venv(explicit=True)
+    print("after sync venv current:", pm.venv_is_current())
+try:
+    removed = collect_generations(root, min_age_seconds=0)
+    print("collected", len(removed), "unused dependency generations")
+except Exception as exc:
+    print("collect generations skipped:", exc)
+PY
+fi
+
 echo "=== Starting Hermes gateway (uid=$(id -u)) ==="
 # ── Studio 任务卡三件套提升为 core tools（2026-11-01 补）─────────────────
 # 背景：tools/tool_search.py 把 MCP 工具默认归入 deferred 目录（只能经 tool_call 桥调用），

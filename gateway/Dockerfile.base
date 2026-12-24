@@ -81,7 +81,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libgtk-3-0 \
         socat \
         gh \
+        libxtst6 \
+        at-spi2-core \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
+# libxtst6 / at-spi2-core：Hermes computer_use 工具集要用的 cua-driver 运行时库
+# （cua-driver 二进制本身由 `hermes pm install cua-driver` 装进 HERMES_HOME/tools 卷，
+#   不在镜像里；缺 libXtst.so.6 时 staging 校验报 "cannot open shared object file"）。
 
 # ============================================
 # 2.1) git 走 SSH（本机 HTTPS 到 github.com 被按域名阻断，SSH:22 与 ssh.github.com:443 可用）
@@ -646,6 +651,18 @@ RUN mkdir -p /home/agent/.local/bin && \
     printf 'export PYTHONPATH="/opt/hermes${PYTHONPATH:+:${PYTHONPATH}}"\n' >> /etc/profile.d/hermes.sh && \
     printf 'export PYTHONPATH="/opt/hermes${PYTHONPATH:+:${PYTHONPATH}}"\n' >> /home/agent/.bashrc
 
-ENV PATH=/opt/hermes/.venv/bin:/home/agent/.local/bin:/opt/bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/data/npm-global/bin
+# ============================================
+# 10.1) pip/uv 全局镜像源（2026-12-24）
+#   为什么：容器内 pypi.org 直连不通（IPv6 解析但连接挂）。镜像里各处 pip/uv 命令都写了
+#   --index-url，但**运行时**由 Hermes 自己发起的 pm 同步（镜像升级后 boot 的
+#   plugin_deps_rebuild → pm.sync_venv）不带任何 index 参数 → 走默认 pypi.org → 必失败
+#   （失败 1 次 backoff 翻倍，最多 7 天）。pm/index_config.py 会把 /etc/pip.conf 的
+#   index-url 桥接成 UV_INDEX_URL，所以这里写一份即可让自动重建也能联网装包。
+# ============================================
+RUN printf '[global]\nindex-url = https://mirrors.aliyun.com/pypi/simple/\n' > /etc/pip.conf && \
+    cat /etc/pip.conf
+
+ENV PATH=/opt/hermes/.venv/bin:/home/agent/.local/bin:/opt/bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/data/npm-global/bin \
+    UV_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
 
 # END-OF-DOCKERFILE —— 本行必须是文件最后一行；不是则说明文件又被截断了
