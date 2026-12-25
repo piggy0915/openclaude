@@ -394,6 +394,13 @@ def sync_file(name: str, state: dict, merge_fn=None, text_mode: bool = False) ->
 
 
 def main() -> int:
+    # B_unified 2026-12-24 方案 B：webui 与 hermes 共用 HERMES_HOME=/home/agent/.hermes，
+    # compose 已无 .hermes-rt 挂载（本脚本比对/同步的两个目录已是同一份）→ 废弃，直接退出。
+    import re as _re, os as _os
+    _c = "/home/user/gateway/docker-compose.yml"
+    if _os.path.isfile(_c) and not _re.search(r"^[ \t]*-[ \t]*\$\{PWD\}/data/\.hermes-rt:", open(_c, encoding="utf-8").read(), _re.M):
+        print("sync-webui-to-brain.py 已废弃（方案 B：单一 HERMES_HOME），跳过")
+        return 0
     if not os.path.isdir(SRC_DIR) or not os.path.isdir(DST_DIR):
         log("✗ 源或目标目录不存在，退出", force=True)
         return 1

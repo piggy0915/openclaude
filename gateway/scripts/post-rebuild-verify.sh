@@ -16,7 +16,7 @@ docker images --format '  {{.Repository}}:{{.Tag}}  {{.ID}}  {{.CreatedSince}}' 
 docker ps --format '  {{.Names}}  {{.Status}}' | grep hermes
 
 echo
-echo "=== 1) 镜像钉版（本轮应有：ocr 1.12.11 / crawl4ai≥0.9.3 / anyio≥4.14.2 / pip≥26.2.0 / dev-browser 0.2.9）==="
+echo "=== 1) 镜像钉版（本轮应有：ocr 1.14.16 / crawl4ai≥0.9.3 / anyio≥4.14.2 / pip≥26.2.0 / dev-browser 1.0.0）==="
 docker exec $CTR sh -c '
   printf "  ocr        : "; ocr --version 2>/dev/null | head -1
   /opt/hermes/.venv/bin/python - <<PY
@@ -36,7 +36,8 @@ PY
 import json
 print(json.load(open("/usr/local/lib/node_modules/dev-browser/package.json"))["version"])
 PY
-  printf "  状态目录(镜像内): "; ls -d $HOME/.dev-browser >/dev/null 2>&1 && du -sh $HOME/.dev-browser | cut -f1 || echo "缺失"
+  printf "  状态目录(镜像内): "; ls -d $HOME/.dev-browser/v1 >/dev/null 2>&1 && du -sh $HOME/.dev-browser | cut -f1 || echo "缺失"
+  printf "  dev-browser config.chrome: "; cat $HOME/.dev-browser/v1/config.json 2>/dev/null || echo "缺失"
 '
 
 echo

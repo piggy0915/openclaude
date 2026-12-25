@@ -21,6 +21,13 @@
 #
 set -uo pipefail
 
+# 2026-12-24 方案 B：webui 已与 hermes 共用 HERMES_HOME=/home/agent/.hermes，
+# compose 不再有 .hermes-rt 文件级 bind → 本守卫无事可做，直接退出。
+if ! grep -qE "^[[:space:]]*-[[:space:]]*\$\{PWD\}/data/\.hermes-rt:" /home/user/gateway/docker-compose.yml 2>/dev/null; then
+  echo "方案 B 生效中（compose 无 .hermes-rt 挂载）：ensure-rt-file-binds.sh 跳过"
+  exit 0
+fi
+
 HERMES_DIR=${HERMES_DIR:-/home/user/gateway/data/hermes}
 RT_DIR=${RT_DIR:-/home/user/gateway/data/hermes-runtime}
 TRANSIENT="auth.lock"                                  # 可安全补空

@@ -7,7 +7,8 @@ set -u
 HERMES_DIR=/home/user/gateway/data/hermes
 # B″″(2026-09-14)：webui 有了自己独立的 config.yaml/.env/auth.json（宿主 data/.hermes-rt），
 # 同样会踩 save_config 丢段 bug，所以纳入同一套快照（前缀 rt- 区分）。
-RT_DIR=/home/user/gateway/data/.hermes-rt
+# B_unified 2026-12-24 方案 B：webui 与 hermes 共用 data/hermes（HERMES_HOME 相同）→
+# 原 RT_DIR（data/.hermes-rt，已归档）不再纳入快照；rt- 三行条目已删。
 SNAP_DIR="$HERMES_DIR/config-snapshots"
 LOG="$SNAP_DIR/snapshots.log"
 KEEP=30
@@ -17,9 +18,6 @@ KEEP=30
 ENTRIES="
 $HERMES_DIR|config.yaml|
 $HERMES_DIR|.env|
-$RT_DIR|config.yaml|rt-
-$RT_DIR|.env|rt-
-$RT_DIR|auth.json|rt-
 /opt/data/coding-agents|bootstrap.sh|ca-|755
 /opt/data/coding-agents|run-bootstrap.sh|ca-|755
 /opt/data/reasonix|config.toml|rk-|600

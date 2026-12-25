@@ -219,6 +219,31 @@ except Exception as exc:
 PY
 fi
 
+# ── 镜像额外 pip 包 → generation venv（2026-12-25 补）──────────────────────
+# Dockerfile.base 用 pip 往 /opt/hermes/.venv 装的包（qdrant-client/crawl4ai/
+# faster-whisper/yt-dlp/pandas/openpyxl/pymupdf/dingtalk 等）不在 uv.lock 里，
+# PM generation venv（uv sync）默认没有 → 一旦 vol generation 取代镜像 venv，
+# qdrant 记忆 provider 等就不可用。这里在起 gateway 前把镜像有、generation 缺的
+# site-packages 条目补进去（幂等；SYNC_GEN_EXTRAS=0 可关）。
+if [ -f /home/agent/scripts/sync-gen-extras.py ] && [ -z "${SYNC_GEN_EXTRAS_SKIP:-}" ]; then
+    echo "=== sync image extras into generation venv ==="
+    ( cd /opt/hermes && /opt/hermes/.venv/bin/python3 /home/agent/scripts/sync-gen-extras.py ) 2>&1 \
+        | sed 's/^/[gen-extras] /' || echo "⚠ gen-extras 同步失败（不阻断启动）"
+fi
+
+# ── git 走 SSH：写 ~/.gitconfig（2026-12-25 补）──────────────────────────────
+# 本机 https://github.com 被按域名阻断（SSH 可用）。镜像在 /etc/gitconfig 写了
+# url.<git@github.com>.insteadOf，但 Hermes 的插件 git 操作带 GIT_CONFIG_NOSYSTEM=1
+# （_subprocess_compat.py）→ 不读系统配置 → 插件自动更新 clone 走 https 必超时
+# （"auto-apply of feishu not applied ... curl 28"）。这里补 global 级 ~/.gitconfig。
+for _gh in /root /opt/data /home/agent; do
+    [ -d "$_gh" ] || continue
+    if [ ! -f "$_gh/.gitconfig" ] && ! grep -q "git@github.com:" "$_gh/.gitconfig" 2>/dev/null; then
+        printf '[url "git@github.com:"]\n\tinsteadOf = https://github.com/\n\tinsteadOf = git://github.com/\n' > "$_gh/.gitconfig"
+        echo "[gitcfg] wrote $_gh/.gitconfig (github https -> ssh)"
+    fi
+done
+
 echo "=== Starting Hermes gateway (uid=$(id -u)) ==="
 # ── Studio 任务卡三件套提升为 core tools（2026-11-01 补）─────────────────
 # 背景：tools/tool_search.py 把 MCP 工具默认归入 deferred 目录（只能经 tool_call 桥调用），

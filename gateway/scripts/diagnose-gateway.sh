@@ -25,8 +25,9 @@ find data/hermes -maxdepth 5 \
      -o -iname '*control*' -o -iname '*gateway*' -o -name '*.fifo' \) \
   -printf '%TY-%Tm-%Td %TH:%TM  %u:%g  %m  %s  %p\n' 2>/dev/null \
   | sort || echo "(无匹配或目录不存在)"
-echo "---- webui 运行态家（独立，理论上不参与 gateway）----"
-find data/.hermes-rt -maxdepth 4 \
+# B_unified 2026-12-24 方案 B：webui 与 hermes 共用 HERMES_HOME（data/hermes）→ 原 .hermes-rt 已归档
+echo "---- webui（与 hermes 同一 HERMES_HOME，见上 [3]）----"
+find data/hermes -maxdepth 4 \
   \( -name '*.sock' -o -iname '*pid*' -o -name '*.lock' \) \
   -printf '%u:%g %m %s %p\n' 2>/dev/null | head -20 || echo "(无匹配)"
 

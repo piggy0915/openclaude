@@ -23,7 +23,7 @@ TARGETS=(
   "$BASE/data/hermes/shared"
   "$BASE/data/hermes/wisdom"
   "$BASE/data/hermes/workspace"
-  "$BASE/data/.hermes-rt"
+  # B_unified 2026-12-24 方案 B：data/.hermes-rt 已归档（不再读取），不纳入属主归一化
   "$BASE/data/hermes-web-ui"
 )
 

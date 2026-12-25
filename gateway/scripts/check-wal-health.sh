@@ -27,9 +27,11 @@ except Exception as e:
     print(f"ERR|{e}|-1")
 PY
 
-for pair in "hermes:/home/agent/.hermes" "hermes-webui:/home/agent/.hermes-rt"; do
+# 2026-12-24 方案 B：webui 与 hermes 共用 HERMES_HOME=/home/agent/.hermes（同一本 state.db、同一宿主目录）
+for pair in "hermes:/home/agent/.hermes" "hermes-webui:/home/agent/.hermes"; do
   CTR="${pair%%:*}"; HOME_IN="${pair##*:}"
-  HOST_DIR=$([ "$CTR" = hermes ] && echo data/hermes || echo data/hermes-runtime)
+  HOST_DIR=data/hermes
+  docker exec "$CTR" test -d "$HOME_IN" 2>/dev/null || { echo "===== $CTR ($HOME_IN) ===== 跳过（目录不存在）"; continue; }
   echo "===== $CTR ($HOME_IN) ====="
   START=$(docker inspect "$CTR" --format '{{.State.StartedAt}}' | tr -d 'Z' | tr 'T' ' ')
   echo "  容器启动(UTC): $START"

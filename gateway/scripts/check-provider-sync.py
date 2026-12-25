@@ -13,7 +13,9 @@ WebUI 界面却看不到 —— 这条命令就是防止那种「单路径假绿
 import sys, os, yaml
 
 BRAIN = "/home/user/gateway/data/hermes/config.yaml"
-WEBUI = "/home/user/gateway/data/.hermes-rt/config.yaml"
+# B_unified 2026-12-24 方案 B：webui 与 hermes 共用一份 config.yaml（HERMES_HOME 相同）→
+# 不再有两份可比，WEBUI 指向同一文件（本检查变成恒等检查，保留仅为脚本兼容）。
+WEBUI = BRAIN
 QUIET = "--quiet" in sys.argv
 
 def load(p):
