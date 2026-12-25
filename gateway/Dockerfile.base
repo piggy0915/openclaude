@@ -652,6 +652,19 @@ RUN mkdir -p /home/agent/.local/bin && \
     printf 'export PYTHONPATH="/opt/hermes${PYTHONPATH:+:${PYTHONPATH}}"\n' >> /home/agent/.bashrc
 
 # ============================================
+# 10.0) 镜像 shipped extras 过滤平台不支持项（2026-12-25）
+#   为什么：上游 `pm build_env --all-extras --record-selection` 把「全部已声明 extras」
+#   写进 /opt/hermes/tools/facts.json（含 neutts，其 marker 是 python_version < '3.14'）。
+#   运行时 boot 的 pm.recovery.refresh_dependencies 会拿 shipped 去补卷里 recorded
+#   （_baseline_gaps），但 _feature_policy 对 py3.14 上不可用的 neutts 直接抛
+#   "extras ['neutts'] are not supported by this Python/platform" → refresh 失败回退，
+#   卷上 generation 永远停在旧 extras（12 个），缺 93 个 uv.lock 可解包
+#   （qdrant 记忆 provider 等随之不可用）。此处按当前解释器过滤掉不支持的 extras，
+#   让自动补齐能在 boot 时成功。
+# ============================================
+RUN cd /opt/hermes && /opt/hermes/.venv/bin/python3 -c "import json, pathlib; from pm.extras import extra_supported; p = pathlib.Path('/opt/hermes/tools/facts.json'); d = json.loads(p.read_text()); v = d['packages']['venv']; ex = v['extras']; bad = [e for e in ex if not extra_supported(e, importable=lambda _: False)]; v['extras'] = [e for e in ex if e not in bad]; p.write_text(json.dumps(d, indent=1)); print('[shipped-extras] dropped unsupported:', bad, '-> kept', len(v['extras']))"
+
+# ============================================
 # 10.1) pip/uv 全局镜像源（2026-12-24）
 #   为什么：容器内 pypi.org 直连不通（IPv6 解析但连接挂）。镜像里各处 pip/uv 命令都写了
 #   --index-url，但**运行时**由 Hermes 自己发起的 pm 同步（镜像升级后 boot 的
