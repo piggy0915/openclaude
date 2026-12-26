@@ -207,6 +207,25 @@ try:
     cur = pm.venv_is_current()
 except Exception as exc:
     print("venv_is_current raised:", exc); cur = False
+# 2026-12-26 补：facts.resolved_lock 指向已不存在的 generation workspace/uv.lock 时，
+# 任何 pm 写操作（插件更新的 dependency-sync、pm install）都会 FileNotFoundError 失败
+# （实测 feishu 自动更新 12:03 失败：.../workspace/uv.lock No such file）。
+# 这里先探测并自愈：摘掉悬空 resolved_lock + stamp，强制走一次显式 sync 重建 generation。
+try:
+    import json as _json
+    from pm.environments import runtime_facts_path
+    _fp = runtime_facts_path(root)
+    _d = _json.loads(_fp.read_text(encoding="utf-8"))
+    _v = (_d.get("packages") or {}).get("venv") or {}
+    _rl = _v.get("resolved_lock")
+    if _rl and not Path(_rl).is_file():
+        print("stale resolved_lock (missing on disk):", _rl, "-> heal")
+        _v.pop("resolved_lock", None)
+        _v.pop("stamp", None)
+        _fp.write_text(_json.dumps(_d, indent=1), encoding="utf-8")
+        cur = False
+except Exception as exc:
+    print("resolved_lock check skipped:", exc)
 print("venv current:", cur)
 if not cur:
     pm.sync_venv(explicit=True)
