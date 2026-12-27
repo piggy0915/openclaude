@@ -339,4 +339,15 @@ if [ -x /opt/data/scripts/opencode-run.sh ] && [ ! -e /usr/local/bin/oc ]; then
     ln -s /opt/data/scripts/opencode-run.sh /usr/local/bin/oc && echo "[opencode] 已建 oc 封装软链"
 fi
 
+# ── DeepSeek Harness（dsh）──
+# dsh 二进制来自 Studio 的 coding-agent npm（容器与宿主同一份卷），无需镜像层。
+# 这里只做两件事：① 确保 hermes profile 存在 ② 重建 dx 封装软链。两者都幂等。
+if [ -x /opt/data/scripts/dsh-bootstrap.sh ]; then
+    # profile 已存在时该脚本只打印一行并退出，启动开销可忽略
+    /opt/data/scripts/dsh-bootstrap.sh 2>&1 | sed 's/^/[dsh] /' || echo "⚠ dsh profile 引导失败（不阻断启动）"
+fi
+if [ -x /opt/data/scripts/dsh-run.sh ] && [ ! -e /usr/local/bin/dx ]; then
+    ln -s /opt/data/scripts/dsh-run.sh /usr/local/bin/dx && echo "[dsh] 已建 dx 封装软链"
+fi
+
 exec /opt/hermes/.venv/bin/hermes gateway run
