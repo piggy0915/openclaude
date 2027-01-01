@@ -922,7 +922,7 @@ services:
   hermes-webui:
     stop_grace_period: 30s
     init: true            # 2026-09-30：PID1 是 node 应用，同样需要 init 回收僵尸
-    image: ${WEBUI_IMAGE:-hermes-web-ui:0.8.49}
+    image: ${WEBUI_IMAGE:-hermes-web-ui:0.8.51}
     container_name: ${WEBUI_CONTAINER_NAME:-hermes-webui}
     # 2026-09-18：固定 DNS（同上）
     dns:
@@ -995,6 +995,8 @@ services:
       - HERMES_WEB_UI_MODEL_RUN_JWT_EXPIRES_IN=${HERMES_WEB_UI_MODEL_RUN_JWT_EXPIRES_IN:-30d}
       - HERMES_WEB_UI_XAI_CALLBACK_BIND_HOST=0.0.0.0
       - HERMES_PATCH_SCRIPT=${HERMES_PATCH_SCRIPT:-/opt/hermes/coding-agents/run-bootstrap.sh}
+      # 上下文/注意力面板数据源：撤销 .hermes-rt 拆分后 state.db 在 .hermes 下
+      - HERMES_STATE_DB=/home/agent/.hermes/state.db
       - HERMES_LAN_ADVERTISE_URL=${HERMES_LAN_ADVERTISE_URL:-}
       - HERMES_APP_ENTITLEMENT_REQUIRED=${HERMES_APP_ENTITLEMENT_REQUIRED:-true}
       - HERMES_APP_ENTITLEMENT_PUBLIC_KEY=${HERMES_APP_ENTITLEMENT_PUBLIC_KEY:-}
